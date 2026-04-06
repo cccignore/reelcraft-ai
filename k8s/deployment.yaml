@@ -1,0 +1,147 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yongtu-ai
+  namespace: yongtu-ai
+  labels:
+    app.kubernetes.io/name: yongtu-ai
+    app.kubernetes.io/version: "IMAGE_TAG_PLACEHOLDER"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: yongtu-ai
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: yongtu-ai
+        version: "IMAGE_TAG_PLACEHOLDER"
+      annotations:
+        # -------------------------------------------------------
+        # 腾讯云超级节点（TKE eklet）资源规格声明
+        # 超级节点按 Pod 资源计费，需在 annotation 中明确指定
+        # -------------------------------------------------------
+        eks.tke.cloud.tencent.com/cpu: "4"
+        eks.tke.cloud.tencent.com/mem: "8Gi"
+    spec:
+      # 容忍超级节点的 taint，使 Pod 可以调度到超级节点
+      tolerations:
+        - key: eks.tke.cloud.tencent.com/eklet
+          operator: Exists
+          effect: NoSchedule
+        # 容忍 super-pools 节点池的 taint
+        - key: pools-type
+          operator: Equal
+          value: super-pools
+          effect: NoSchedule
+
+      # 强制调度到 super-pools 节点池
+      nodeSelector:
+        pools-type: super-pools
+
+      containers:
+        - name: yongtu-ai
+          # CI 流水线会将 IMAGE_FULL_PLACEHOLDER 替换为实际镜像地址
+          image: IMAGE_FULL_PLACEHOLDER
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            # Vertex AI 服务账号 JSON 文件的容器内挂载路径
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: /var/secrets/google/credentials.json
+            - name: APP_URL
+              value: https://yongtu.ai
+          # 从 Secret 中注入其余敏感配置（需提前在集群中创建）
+          envFrom:
+            - secretRef:
+                name: yongtu-ai-secrets
+                optional: true
+          volumeMounts:
+            - name: google-credentials
+              mountPath: /var/secrets/google
+              readOnly: true
+            # SQLite 数据目录，挂载 CFS 持久卷防止 Pod 重启后数据丢失
+            - name: data
+              mountPath: /app/.data
+            # 生成的视频文件，持久化到同一 CFS 卷的子路径
+            - name: data
+              mountPath: /app/public/generated-videos
+              subPath: generated-videos
+            # Studio 帧视频，持久化到同一 CFS 卷的子路径
+            - name: data
+              mountPath: /app/public/studio-frame-videos
+              subPath: studio-frame-videos
+            # Studio 合成视频（Remotion 渲染输出），持久化防止 Pod 重启后丢失
+            - name: data
+              mountPath: /app/public/studio-videos
+              subPath: studio-videos
+            # Studio 关键帧图片，持久化（图片生成后保存为文件，不再使用 base64）
+            - name: data
+              mountPath: /app/public/studio-frame-images
+              subPath: studio-frame-images
+            # readOnlyRootFilesystem 下 Next.js 运行时需要的可写目录
+            - name: nextjs-cache
+              mountPath: /app/.next/cache
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "2"
+              memory: "4Gi"
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+      volumes:
+        # 将 google-credentials Secret 中的 credentials.json 挂载为文件
+        - name: google-credentials
+          secret:
+            secretName: google-credentials
+        # CFS 持久卷，存储 SQLite 数据库文件（.data/yongtu.sqlite）
+        - name: data
+          persistentVolumeClaim:
+            claimName: yongtu-ai-data
+        # readOnlyRootFilesystem 下的临时可写目录（noexec 防止执行恶意二进制）
+        - name: nextjs-cache
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+
+      terminationGracePeriodSeconds: 30

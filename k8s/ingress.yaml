@@ -1,0 +1,38 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: yongtu-ai
+  namespace: yongtu-ai
+  annotations:
+    # 强制 HTTP → HTTPS 重定向
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    kubernetes.io/ingress.class: qcloud
+    kubernetes.io/ingress.rule-mix: 'true'
+    ingress.cloud.tencent.com/auto-rewrite: 'true'
+    # 腾讯云 CLB 证书 ID（二选一）：
+    #   方案 A：直接引用腾讯云 SSL 证书 ID（推荐，免维护 k8s Secret）
+    #   kubernetes.io/ingress.qcloud-certid: "your-ssl-cert-id"
+    #
+    #   方案 B：使用 k8s TLS Secret（见下方 tls 配置）
+    #   先执行：kubectl create secret tls yongtu-ai-tls \
+    #             --cert=fullchain.pem --key=privkey.pem -n yongtu-ai
+spec:
+  ingressClassName: qcloud
+  tls:
+    - hosts:
+        - yongtu.ai
+      secretName: yongtu-ai-tls  # 方案 B 使用，方案 A 可删除此段
+  rules:
+    - host: yongtu.ai
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: yongtu-ai
+                port:
+                  number: 80

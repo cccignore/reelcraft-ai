@@ -1,0 +1,142 @@
+# ==============================================================
+# GitLab CI/CD — yongtu-ai
+# ==============================================================
+#
+# 流水线触发规则：
+#   - 推送到 main 分支  → 执行 release（semantic-release 打 tag）
+#   - 创建 vX.Y.Z tag  → 执行 build（构建并推送镜像到 TCR）
+#                      → 执行 deploy（滚动更新腾讯云超级节点）
+#
+# GitLab CI/CD 变量（项目设置 → CI/CD → Variables 中配置）：
+# ┌──────────────────────────┬─────────────────────────────────────────────────┐
+# │ 变量名                    │ 说明                                             │
+# ├──────────────────────────┼─────────────────────────────────────────────────┤
+# │ GITLAB_TOKEN             │ Personal Access Token（api + write_repository） │
+# │ TCR_REGISTRY             │ TCR 实例域名，如 xxx.tencentcloudcr.com          │
+# │ TCR_NAMESPACE            │ TCR 命名空间，如 yongtu                          │
+# │ TCR_USERNAME             │ TCR 用户名（通常为腾讯云账号 ID）                 │
+# │ TCR_PASSWORD             │ TCR 密码（临时 Token 或长期凭证）                 │
+# │ KUBE_CONFIG              │ kubeconfig 的 base64 编码（TKE 集群访问凭证）    │
+# └──────────────────────────┴─────────────────────────────────────────────────┘
+#
+# 首次部署前，需在集群中预先创建：
+#   1. Namespace：   kubectl apply -f k8s/namespace.yaml
+#   2. TCR 拉取密钥：kubectl create secret docker-registry tcr-secret \
+#                     --docker-server=$TCR_REGISTRY \
+#                     --docker-username=$TCR_USERNAME \
+#                     --docker-password=$TCR_PASSWORD \
+#                     -n yongtu-ai
+#   3. 应用密钥：    kubectl create secret generic yongtu-ai-secrets \
+#                     --from-env-file=.env.local \
+#                     -n yongtu-ai
+#                   # 更新已有 secret（幂等）：
+#                   kubectl create secret generic yongtu-ai-secrets \
+#                     --from-env-file=.env.local \
+#                     -n yongtu-ai \
+#                     --dry-run=client -o yaml | kubectl apply -f -
+# ==============================================================
+
+stages:
+  - release
+  - build
+  - deploy
+
+variables:
+  IMAGE_NAME: ${TCR_REGISTRY}/${TCR_NAMESPACE}/${CI_PROJECT_NAME}
+  DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_BUILDKIT: "1"
+
+default:
+  tags:
+    - docker-runner
+
+# ==============================================================
+# Stage 1：semantic-release
+# 条件：推送到 main 分支（排除 CI 自动提交，避免循环触发）
+# ==============================================================
+release:
+  stage: release
+  image: node:20-slim
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE !~ /^chore\(release\):/'
+  cache:
+    key: "${CI_PROJECT_ID}-node-modules"
+    paths:
+      - node_modules/
+    policy: pull-push
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git
+    - git config --global user.email "ci@gitlab.com"
+    - git config --global user.name "GitLab CI"
+  script:
+    - yarn install
+    - yarn release
+  variables:
+    GITLAB_TOKEN: ${GITLAB_TOKEN}
+    GIT_AUTHOR_NAME: "GitLab CI"
+    GIT_AUTHOR_EMAIL: "ci@gitlab.com"
+    GIT_COMMITTER_NAME: "GitLab CI"
+    GIT_COMMITTER_EMAIL: "ci@gitlab.com"
+
+# ==============================================================
+# Stage 2：构建 Docker 镜像并推送到腾讯云 TCR
+# 条件：语义版本 tag（如 v1.2.3）
+# ==============================================================
+build-image:
+  stage: build
+  image: docker:26
+  services:
+    - name: docker:26-dind
+      alias: docker
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/'
+  before_script:
+    - docker login -u "${TCR_USERNAME}" -p "${TCR_PASSWORD}" "${TCR_REGISTRY}"
+  script:
+    # 拉取上一次 latest 镜像作为 BuildKit 缓存层
+    - docker pull "${IMAGE_NAME}:latest" || true
+    - |
+      docker build \
+        --cache-from "${IMAGE_NAME}:latest" \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        -t "${IMAGE_NAME}:${CI_COMMIT_TAG}" \
+        -t "${IMAGE_NAME}:latest" \
+        .
+    - docker push "${IMAGE_NAME}:${CI_COMMIT_TAG}"
+    # - docker push "${IMAGE_NAME}:latest"
+  after_script:
+    - docker logout "${TCR_REGISTRY}"
+
+# ==============================================================
+# Stage 3：滚动部署到腾讯云超级节点（TKE eklet）
+# 条件：语义版本 tag，且 build 阶段成功
+# ==============================================================
+deploy-production:
+  stage: deploy
+  image: alpine/k8s:1.29.2
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/'
+  environment:
+    name: production
+    # 替换为你的实际访问地址
+    url: https://yongtu.ai
+  before_script:
+    - mkdir -p ~/.kube
+    - echo "${KUBE_CONFIG}" | base64 -d > ~/.kube/config
+    - chmod 600 ~/.kube/config
+    - kubectl version --client
+  script:
+    - export IMAGE_FULL="${IMAGE_NAME}:${CI_COMMIT_TAG}"
+    # 将 deployment.yaml 中的镜像占位符替换为本次构建的镜像地址和 tag
+    - |
+      sed \
+        -e "s|IMAGE_FULL_PLACEHOLDER|${IMAGE_FULL}|g" \
+        -e "s|IMAGE_TAG_PLACEHOLDER|${CI_COMMIT_TAG}|g" \
+        k8s/deployment.yaml | kubectl apply -f -
+    - kubectl apply -f k8s/pvc.yaml
+    - kubectl apply -f k8s/service.yaml
+    - kubectl apply -f k8s/ingress.yaml
+    # 等待滚动更新完成（超时 5 分钟）
+    - kubectl -n yongtu-ai rollout status deployment/yongtu-ai --timeout=300s
+    # 打印最终 Pod 状态
+    - kubectl -n yongtu-ai get pods -l app=yongtu-ai

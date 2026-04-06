@@ -1,0 +1,52 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# local env files
+.env*.local
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+public/generated-videos/*
+!public/generated-videos/.gitkeep
+# Studio 运行时生成的媒体文件（图片、帧视频、合成视频）
+public/studio-frame-images/*
+!public/studio-frame-images/.gitkeep
+public/studio-frame-videos/*
+!public/studio-frame-videos/.gitkeep
+public/studio-videos/*
+!public/studio-videos/.gitkeep
+.data/
+
+# local remotion sandbox (not part of main branch)
+studio-remotion/node_modules/
+studio-remotion/out/
+studio-remotion/.cache/

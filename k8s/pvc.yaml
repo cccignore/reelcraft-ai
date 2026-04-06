@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: yongtu-ai-data
+  namespace: yongtu-ai
+spec:
+  # 腾讯云 CFS（文件存储）支持 ReadWriteMany，适合多副本 Pod 共享
+  # 使用前确认集群已安装 CFS CSI 插件：
+  #   TKE 控制台 → 集群 → 组件管理 → 安装 cfs-csi
+  storageClassName: cfs
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 10Gi
